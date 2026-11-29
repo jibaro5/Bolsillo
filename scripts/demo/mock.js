@@ -167,6 +167,12 @@
     if (action === "recurring-append") { var it = { id: "rec-n" + (++seq), name: b.name, amount: b.amount, day: b.day }; recurring.push(it); return it; }
     if (action === "recurring-edit") { var ri = recurring.filter(function (x) { return x.id === String(b.id); })[0]; if (ri) { ri.name = b.name; ri.amount = b.amount; ri.day = b.day; } return { ok: true }; }
     if (action === "recurring-delete") { recurring = recurring.filter(function (x) { return x.id !== String(b.id); }); return { ok: true }; }
+    if (action === "expense-move") {
+      var from = sheetFor(b.from === "debit" ? "debit" : b.from), to = sheetFor(b.to === "debit" ? "debit" : b.to);
+      var moving = findRow(from, b.id);
+      if (moving) { from.splice(from.indexOf(moving), 1); applyFields(moving, b); if (b.to === "debit") moving.added = "SI"; to.push(moving); }
+      return { ok: true };
+    }
     // gastos: card-append/edit/update/delete (con cardId)
     var m = /^(card|debito)-(append|edit|update|delete)$/.exec(action);
     if (m) {

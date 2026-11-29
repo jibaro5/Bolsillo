@@ -67,7 +67,51 @@ async function readExpenses(sheetName) {
   return expenses;
 }
 
-async function appendExpense(sheetName, p, me = "") {
+// El "id" de un gasto es su número de fila, y borrar una fila corre hacia arriba todas las de abajo: una pantalla que
+// no se ha recargado puede apuntar a otro gasto. Por eso, antes de tocar una fila se comprueba que sea la esperada
+// (descripción, monto y fecha); si no lo es, se busca; y si no aparece, no se toca nada.
+const rowCache = new Map();   // lectura de la pestaña compartida unos segundos (marcar muchos gastos de una vez)
+const forgetRows = sheetName => rowCache.delete(sheetName);
+function rowsForCheck(sheetName) {
+  const hit = rowCache.get(sheetName);
+  if (hit && Date.now() - hit.at < 3000) return hit.rows;
+  const rows = readExpenses(sheetName).catch(err => { rowCache.delete(sheetName); throw err; });
+  rowCache.set(sheetName, { at: Date.now(), rows });
+  return rows;
+}
+async function locateRow(sheetName, id, expected) {
+  const rowNum = parseInt(id, 10);
+  if (!expected || expected.desc === undefined || expected.amount === undefined || !expected.date) return rowNum > 0 ? rowNum : null;
+  const same = e => String(e.desc).trim() === String(expected.desc).trim()
+    && Math.abs(Number(e.amount) - Number(expected.amount)) < 0.005 && String(e.date) === String(expected.date);
+  const rows = await rowsForCheck(sheetName);
+  if (rows.some(e => Number(e.id) === rowNum && same(e))) return rowNum;
+  const matches = rows.filter(same).map(e => Number(e.id)).sort((a, b) => a - b);
+  if (!matches.length) throw new Error("fila_cambiada");
+  // Las filas solo se corren hacia arriba: la más cercana por encima de donde estaba.
+  return [...matches].reverse().find(n => n <= rowNum) ?? matches[0];
+}
+
+// Mueve un gasto a otra pestaña (otra tarjeta o Débito): lo escribe en la nueva, lo comprueba y solo entonces lo borra
+// de la vieja. `p` trae los datos ya editados y `p.prev` los que tenía, para encontrar la fila.
+async function moveExpense(fromSheet, toSheet, p, toDebit) {
+  forgetRows(fromSheet); forgetRows(toSheet);
+  const rowNum = await locateRow(fromSheet, p.id, p.prev);
+  if (!rowNum) throw new Error("fila_cambiada");
+  const read = await sheetsFetch(`/values/${encodeURIComponent(`${fromSheet}!A${rowNum}:I${rowNum}`)}?valueRenderOption=UNFORMATTED_VALUE`);
+  const old = read.values?.[0] || [];
+  if (!old[0]) throw new Error("fila_cambiada");
+  const flag = v => (String(v ?? "").trim().toUpperCase() === "SI" ? "SI" : "NO");
+  const row = [p.desc, p.amount, p.date, p.category || "", p.owed || "", toDebit ? "SI" : flag(old[5]), flag(old[6]), String(old[7] ?? ""), String(old[8] ?? "")];
+  const added = await appendRowTo(toSheet, row);
+  const check = await sheetsFetch(`/values/${encodeURIComponent(`${toSheet}!A${added}:I${added}`)}`);
+  if (String(check.values?.[0]?.[0] ?? "").trim() !== String(p.desc).trim()) throw new Error("no_se_pudo_mover");
+  await removeRow(fromSheet, rowNum);
+  forgetRows(fromSheet); forgetRows(toSheet);
+  return { ok: true, id: added };
+}
+
+async function ensureExpenseHeader(sheetName) {
   const headerCheck = await sheetsFetch(`/values/${encodeURIComponent(`${sheetName}!A1:I1`)}`);
   const head = headerCheck.values?.[0] || [];
   const hasHeader = String(head[0]||"").toLowerCase().indexOf("descripci") > -1;
@@ -80,25 +124,35 @@ async function appendExpense(sheetName, p, me = "") {
     // Older tabs have no heading for the "who registered it" column yet.
     await sheetsFetch(`/values/${encodeURIComponent(`${sheetName}!I1`)}?valueInputOption=USER_ENTERED`, { method: "PUT", body: JSON.stringify({ values: [["Registró"]] }) });
   }
-  const who = String(p.registradoPor || me || "").trim().slice(0, 40);
+}
+
+async function appendRowTo(sheetName, values) {
+  await ensureExpenseHeader(sheetName);
   const result = await sheetsFetch(`/values/${encodeURIComponent(`${sheetName}!A1:I1`)}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`, {
     method: "POST",
-    body: JSON.stringify({ values: [[p.desc, p.amount, p.date, p.category||"", p.owed||"", "NO", "NO", "", who]] }),
+    body: JSON.stringify({ values: [values] }),
   });
-  return { id: rowFromUpdatedRange(result.updates?.updatedRange) };
+  forgetRows(sheetName);
+  return rowFromUpdatedRange(result.updates?.updatedRange);
+}
+
+async function appendExpense(sheetName, p, me = "") {
+  const who = String(p.registradoPor || me || "").trim().slice(0, 40);
+  return { id: await appendRowTo(sheetName, [p.desc, p.amount, p.date, p.category||"", p.owed||"", "NO", "NO", "", who]) };
 }
 
 async function editExpense(sheetName, p) {
-  const rowNum = parseInt(p.id, 10);
+  const rowNum = await locateRow(sheetName, p.id, p.prev);
   if (!(rowNum > 0)) return;
   await sheetsFetch(`/values/${encodeURIComponent(`${sheetName}!A${rowNum}:E${rowNum}`)}?valueInputOption=USER_ENTERED`, {
     method: "PUT",
     body: JSON.stringify({ values: [[p.desc, p.amount, p.date, p.category||"", p.owed||""]] }),
   });
+  forgetRows(sheetName);
 }
 
 async function updateExpenseStatus(sheetName, p) {
-  const rowNum = parseInt(p.id, 10);
+  const rowNum = await locateRow(sheetName, p.id, p);
   if (!(rowNum > 0)) return;
   if (p.owed !== undefined) {
     await sheetsFetch(`/values/${encodeURIComponent(`${sheetName}!E${rowNum}`)}?valueInputOption=USER_ENTERED`, {
@@ -113,8 +167,13 @@ async function updateExpenseStatus(sheetName, p) {
 }
 
 async function deleteRow(sheetName, p) {
-  const rowNum = parseInt(p.id, 10);
+  forgetRows(sheetName);   // antes de borrar siempre se lee de nuevo
+  const rowNum = await locateRow(sheetName, p.id, p);
   if (!(rowNum > 0)) return;
+  await removeRow(sheetName, rowNum);
+}
+
+async function removeRow(sheetName, rowNum) {
   const gid = await getSheetGid(sheetName);
   if (gid === undefined) throw new Error(`Sheet tab not found: ${sheetName}`);
   await sheetsFetch(`:batchUpdate`, {
@@ -123,6 +182,7 @@ async function deleteRow(sheetName, p) {
       requests: [{ deleteDimension: { range: { sheetId: gid, dimension: "ROWS", startIndex: rowNum-1, endIndex: rowNum } } }],
     }),
   });
+  forgetRows(sheetName);
 }
 
 // ---- Recurrentes (fixed row layout: name, amount, day; row 1 is always header) ----
@@ -234,6 +294,13 @@ export default async function handler(req, res) {
       const card = await getCard(body.cardId);
       if (!card) return res.status(404).json({ error: "card_not_found" });
       await updateExpenseStatus(card.sheetTab, body); result = { ok:true };
+    }
+    else if (action === "expense-move") {
+      const tabOf = async id => (id === "debit" ? SHEET_NAMES.debit : (await getCard(String(id || "")))?.sheetTab);
+      const fromSheet = await tabOf(body.from), toSheet = await tabOf(body.to);
+      if (!fromSheet || !toSheet || fromSheet === toSheet) return res.status(400).json({ error: "card_not_found" });
+      await ensureSheetExists(toSheet);
+      result = await moveExpense(fromSheet, toSheet, body, body.to === "debit");
     }
     else if (action === "card-delete") {
       const card = await getCard(body.cardId);

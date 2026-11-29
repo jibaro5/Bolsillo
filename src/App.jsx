@@ -264,7 +264,7 @@ function makeExpenseApi(actionPrefix) {
     const res = await fetchWithTimeout(SCRIPT_URL, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action:`${actionPrefix}edit`, id:String(expense.sheetId), desc:expense.desc, amount:expense.amount, date:expense.date, category:expense.category||"", owed:buildOwedStr(expense) }),
+      body: JSON.stringify({ action:`${actionPrefix}edit`, id:String(expense.sheetId), prev:expense.prev, desc:expense.desc, amount:expense.amount, date:expense.date, category:expense.category||"", owed:buildOwedStr(expense) }),
     });
     if (!res.ok) throw new Error(`${actionPrefix}edit failed: ${res.status}`);
     return parseJsonSafe(res);
@@ -290,6 +290,16 @@ function makeExpenseApi(actionPrefix) {
   return { read, append, edit, updateStatus, delete: del };
 }
 const debitApi = makeExpenseApi("debito-");
+// Mover un gasto a otra tarjeta (o a Débito) con los datos ya editados.
+async function expenseMove(from, to, expense) {
+  const res = await fetchWithTimeout(SCRIPT_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action:"expense-move", from, to, id:String(expense.sheetId), prev:expense.prev, desc:expense.desc, amount:expense.amount, date:expense.date, category:expense.category||"", owed:buildOwedStr(expense) }),
+  });
+  if (!res.ok) throw new Error(`expense-move failed: ${res.status}`);
+  return parseJsonSafe(res);
+}
 
 // Same shape as makeExpenseApi, but for a specific credit card (identified
 // by its id from the "Tarjetas" sheet) instead of a fixed action prefix.
@@ -312,7 +322,7 @@ function makeCardExpenseApi(cardId) {
     const res = await fetchWithTimeout(SCRIPT_URL, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action:"card-edit", cardId, id:String(expense.sheetId), desc:expense.desc, amount:expense.amount, date:expense.date, category:expense.category||"", owed:buildOwedStr(expense) }),
+      body: JSON.stringify({ action:"card-edit", cardId, id:String(expense.sheetId), prev:expense.prev, desc:expense.desc, amount:expense.amount, date:expense.date, category:expense.category||"", owed:buildOwedStr(expense) }),
     });
     if (!res.ok) throw new Error(`card-edit failed: ${res.status}`);
     return parseJsonSafe(res);
@@ -800,15 +810,18 @@ function App() {
     }));
     const isEdit = !!editId;
     const prevExpense = isEdit ? expenses.find(x=>x.id===editId) : null;
-    const account = isEdit ? (prevExpense?.account || cards[0]?.id) : formAccount;
+    const account = isEdit ? (formAccount || prevExpense?.account || cards[0]?.id) : formAccount;
+    const movedFrom = isEdit && prevExpense && prevExpense.account !== account ? prevExpense.account : null;
     const expense = {
       id: editId ?? `${account}-${Date.now()}`,
       sheetId: isEdit ? prevExpense?.sheetId : null,
       account,
       desc:form.desc, amount:base, date:form.date, category:form.category, note:form.note,
       owed:convertedOwed,
-      added: isEdit ? (prevExpense?.added??false) : account === "debit",
+      // en Débito todo cuenta como ingresado; al salir de Débito queda por ingresar
+      added: account === "debit" ? true : (movedFrom === "debit" ? false : (isEdit ? (prevExpense?.added??false) : false)),
       paid: isEdit ? (prevExpense?.paid??false) : false,
+      prev: isEdit && prevExpense ? { desc: prevExpense.desc, amount: prevExpense.amount, date: prevExpense.date } : undefined,
       by: isEdit ? (prevExpense?.by||"") : (form.by || me?.userLabel || ""),
     };
     const snapshot = expenses;
@@ -826,13 +839,15 @@ function App() {
 
     // Sync with Google Sheets in the background.
     const api = apiFor(account);
-    runSync(expense.id, () => isEdit ? api.edit(expense) : api.append(expense))
+    runSync(expense.id, () => movedFrom ? expenseMove(movedFrom, account, expense) : isEdit ? api.edit(expense) : api.append(expense))
       .then(result => {
         if (!isEdit && result && result.id != null) {
           setExpenses(ex=>ex.map(x=>x.id===expense.id?{...x,sheetId:result.id}:x));
         }
         if (importId) resolveInbox(importId, "imported");
-        showToast(isEdit?"Gasto actualizado":"Guardado en Sheet");
+        showToast(movedFrom ? `Movido a ${cardName(account)}` : isEdit?"Gasto actualizado":"Guardado en Sheet");
+        // Al mover cambian los números de fila: se vuelve a leer para no apuntar a otro gasto.
+        if (movedFrom) loadAll().then(() => showToast(`Movido a ${cardName(account)}`));   // la recarga trae su propio aviso
       })
       .catch(err => {
         console.error(err);
@@ -975,7 +990,11 @@ function App() {
     const snapshot = expenses;
     setExpenses(prev=>prev.filter(x=>x.id!==ex.id));
     runSync(ex.id, () => apiFor(ex.account).delete(ex))
-      .then(() => showToast("Eliminado"))
+      .then(() => {
+        const gone = Number(ex.sheetId);
+        if (gone > 0) setExpenses(prev => prev.map(x => x.account === ex.account && Number(x.sheetId) > gone ? { ...x, sheetId: Number(x.sheetId) - 1 } : x));
+        showToast("Eliminado");
+      })
       .catch(err => {
         console.error(err);
         setExpenses(snapshot);
@@ -2233,7 +2252,8 @@ function App() {
             </div>
             {adjustNote && <div style={{padding:"8px 10px",background:"#fef2f2",border:"1px solid #fecaca",borderRadius:10,fontSize:12,color:"#b91c1c",marginBottom:14}}>💱 {adjustNote}</div>}
 
-            {!editId && (
+            {editId && <div style={{fontSize:11,color:"#64748b",fontWeight:600,marginBottom:6}}>¿Con qué se pagó? Toca otra para moverlo.</div>}
+            {(
               <div className="acct-toggle" style={{flexWrap:"wrap"}}>
                 {cards.map(c => (
                   <button key={c.id} type="button" className={`acct-btn ${formAccount===c.id?"on":""}`}
