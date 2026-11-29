@@ -616,6 +616,7 @@ function App() {
   const [showPayDetail, setShowPayDetail] = useState(false);
   const [fijosView, setFijosView] = useState("pendientes");   // pantalla de Gastos fijos: "pendientes" | "todos"
   const [confirmFijosAdded, setConfirmFijosAdded] = useState(false);
+  const [catView, setCatView] = useState({ cat:"Misceláneo", range:"mes", period:null });   // pantalla "gastos de una categoría"
   const [confirmPay, setConfirmPay] = useState(null);   // pago por borrar, a la espera de confirmación
   const [payForm, setPayForm] = useState({ cardId:"", amount:"", date:today(), note:"" });
   const descRef = useRef();
@@ -1505,7 +1506,7 @@ function App() {
 
   // Fila compartida para gastos de Discover/Debito y para el detalle de "Me deben".
   function ExpenseRow(ex, opts={}) {
-    const { selectable=false, showSource=false, person=null } = opts;
+    const { selectable=false, showSource=false, person=null, counted=null } = opts;
     const showAdded = (opts.showAdded ?? true) && ex.account !== "debit";
     const owedAmt = person ? debtOf(ex, person) : debtTotalOf(ex);
     const hasOwed = owedAmt > 0;
@@ -1547,6 +1548,7 @@ function App() {
             {hasOwed && ex.paid && <span className="badge badge-green">Repuesto {fmt(owedAmt)}</span>}
           </div>
           {ex.note && <div className="tx-note">{ex.note}</div>}
+          {counted != null && Math.abs(counted - ex.amount) > 0.005 && <div className="tx-note" style={{color:"#0f4c81",fontWeight:600}}>Aquí cuentan {fmt(counted)} de {fmt(ex.amount)}</div>}
         </div>
         <div className="tx-amt">
           <div className="n">{fmt(ex.amount)}</div>
@@ -1576,6 +1578,11 @@ function App() {
   ];
   const goTo = id => { setTab(id); setMenuOpen(false); window.scrollTo(0,0); };
   // Jump to a section, and to a spot inside it once it has rendered.
+  const openCategory = (cat, period) => {
+    setCatView({ cat, range: period ? "bisemana" : "mes", period: period || null });
+    setTab("categoria");
+    window.scrollTo(0,0);
+  };
   const goSection = (id, anchor) => {
     setTab(id);
     window.scrollTo(0,0);
@@ -2411,7 +2418,7 @@ function App() {
             </div>
             <div style={{textAlign:"left"}}>
               <div style={{fontFamily:"'Playfair Display',serif",fontSize:18,fontWeight:700,letterSpacing:-.3,lineHeight:1}}>Bolsillo</div>
-              <div style={{fontSize:9,color:"#94a3b8",letterSpacing:1.5,fontWeight:600}}>{(NAV.find(n=>n.id===tab)?.label || (tab==="gastosfijos" ? "Gastos fijos" : "")).toUpperCase()}{tab==="list" && activeCard ? ` · ${cardName(activeCard).toUpperCase()}` : ""}{hideNums ? " · NÚMEROS OCULTOS" : ""}</div>
+              <div style={{fontSize:9,color:"#94a3b8",letterSpacing:1.5,fontWeight:600}}>{(NAV.find(n=>n.id===tab)?.label || (tab==="gastosfijos" ? "Gastos fijos" : tab==="categoria" ? catView.cat : "")).toUpperCase()}{tab==="list" && activeCard ? ` · ${cardName(activeCard).toUpperCase()}` : ""}{hideNums ? " · NÚMEROS OCULTOS" : ""}</div>
             </div>
             </button>
           </div>
@@ -2435,6 +2442,7 @@ function App() {
           <Dashboard
             renderInbox={renderInbox}
             onGo={goSection}
+            onCategory={openCategory}
             expenses={expenses}
             cards={cards}
             recommendations={recommendations}
@@ -2698,6 +2706,54 @@ function App() {
             ))}
           </div>
         )}
+
+        {tab==="categoria" && (() => {
+          // Lo que cuenta en la categoría: lo que alguien debe de un gasto va a su Free spending, el resto a la categoría del gasto.
+          const month = today().slice(0, 7);
+          const inRange = e => catView.range === "todos" ? true
+            : catView.range === "bisemana" && catView.period ? (e.date >= catView.period.start && e.date <= catView.period.end)
+            : getMonth(e.date) === month;
+          const hits = expenses.filter(inRange)
+            .map(e => ({ e, counted: splitByCategory(e).filter(p => p.cat === catView.cat).reduce((t, p) => t + p.amount, 0) }))
+            .filter(x => Math.abs(x.counted) > 0.005);
+          const countedById = new Map(hits.map(x => [x.e.id, x.counted]));
+          const total = hits.reduce((t, x) => t + x.counted, 0);
+          const groups = groupByDate(hits.map(x => x.e));
+          const ranges = [...(catView.period ? [["bisemana", "Esta bisemana"]] : []), ["mes", "Este mes"], ["todos", "Todos"]];
+          return (
+            <div>
+              <button type="button" className="pay-toggle" style={{paddingLeft:0,marginBottom:6}} onClick={()=>goSection("dashboard")}>‹ Dashboard</button>
+              <div className="medeben-banner">
+                <div>
+                  <div className="mb-label">{CAT_EMOJI[catView.cat]} {catView.cat.toUpperCase()}</div>
+                  <div className="serif mb-total">{fmt(total)}</div>
+                  <div className="mb-sub">{hits.length} {hits.length === 1 ? "gasto" : "gastos"}{catView.range === "bisemana" && catView.period ? ` · ${catView.period.label}` : ""}</div>
+                </div>
+              </div>
+              <div style={{display:"flex",flexWrap:"wrap",gap:6,paddingBottom:8}}>
+                {CATEGORIES.map(c => (
+                  <button key={c} type="button" className={`tog ${catView.cat===c?"on":""}`} style={{flexShrink:0,border:"1.5px solid #e2e8f0"}} onClick={()=>setCatView(v=>({...v,cat:c}))}>{CAT_EMOJI[c]} {c}</button>
+                ))}
+              </div>
+              <div style={{display:"flex",background:"#e2e8f0",borderRadius:20,padding:3,gap:2,marginBottom:14,width:"fit-content"}}>
+                {ranges.map(([v,l])=>(
+                  <button key={v} className={`tog ${catView.range===v?"on":""}`} style={{padding:"6px 14px",fontSize:12}} onClick={()=>setCatView(x=>({...x,range:v}))}>{l}</button>
+                ))}
+              </div>
+              {hits.length===0
+                ? <div className="empty-state">No hay gastos en {catView.cat} en ese período.</div>
+                : groups.map(group => (
+                  <div key={group.date}>
+                    <div className="day-head">
+                      <span>{dayHeaderLabel(group.date)}</span>
+                      <span style={{color:"#b45309"}}>{fmt(group.items.reduce((t,e)=>t+(countedById.get(e.id)||0),0))}</span>
+                    </div>
+                    {group.items.map(ex => ExpenseRow(ex, {showSource:true, counted:countedById.get(ex.id)}))}
+                  </div>
+                ))}
+            </div>
+          );
+        })()}
 
         {tab==="gastosfijos" && (
           <div>

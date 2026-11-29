@@ -152,7 +152,7 @@ const readOpen = () => {
   catch { return { best: true, inbox: true, bis: true, cur: true }; }
 };
 
-export default function Dashboard({ onGo, renderInbox, expenses, cards, recommendations, fmt, catEmoji, categories, owedFor, todayStr, fetcher, scriptUrl }) {
+export default function Dashboard({ onGo, onCategory, renderInbox, expenses, cards, recommendations, fmt, catEmoji, categories, owedFor, todayStr, fetcher, scriptUrl }) {
   const [budget, setBudget] = useState(null); // { lines, config } | "none"
   const [open, setOpen] = useState(readOpen);
   const toggle = id => setOpen(o => {
@@ -267,9 +267,10 @@ export default function Dashboard({ onGo, renderInbox, expenses, cards, recommen
         {period && (
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             {bisRows.map(r => (
-              <div key={r.cat}>
+              <div key={r.cat} role="button" tabIndex={0} aria-label={`Ver los gastos de ${r.cat}`} style={{ cursor: "pointer" }}
+                onClick={() => onCategory(r.cat, period)} onKeyDown={ev => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); onCategory(r.cat, period); } }}>
                 <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 8 }}>
-                  <span style={{ fontSize: 13, fontWeight: 600, color: "#0f172a" }}>{catEmoji[r.cat] || "📦"} {r.cat}</span>
+                  <span style={{ fontSize: 13, fontWeight: 600, color: "#0f172a" }}>{catEmoji[r.cat] || "📦"} {r.cat} <span style={{ color: "#94a3b8" }}>›</span></span>
                   <span style={{ fontSize: 12, color: "#475569", fontVariantNumeric: "tabular-nums", textAlign: "right" }}>
                     {r.planned > 0
                       ? <><b style={{ color: STATUS_COLOR[r.status] }}>{fmt(r.spent)}</b> de {fmt(r.planned)} · <b style={{ color: STATUS_COLOR[r.status] }}>{r.pct}%</b></>
@@ -284,7 +285,7 @@ export default function Dashboard({ onGo, renderInbox, expenses, cards, recommen
                 )}
               </div>
             ))}
-            <div style={{ fontSize: 10.5, color: "#94a3b8" }}>El presupuesto de cada categoría es la suma de las líneas que le asignas en Presupuesto.</div>
+            <div style={{ fontSize: 10.5, color: "#94a3b8" }}>Toca una categoría para ver sus gastos. El presupuesto de cada una es la suma de las líneas que le asignas en Presupuesto.</div>
           </div>
         )}
       </Collapse>
