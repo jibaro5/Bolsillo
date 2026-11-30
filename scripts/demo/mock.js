@@ -75,9 +75,9 @@
   var budget = {
     lines: [
       ["ppto-1", "esencial", "Renta", 14400, [], 1], ["ppto-2", "esencial", "Phone", 1200, [], 2],
-      ["ppto-3", "esencial", "Groceries", 6600, ["Super"], 3], ["ppto-4", "esencial", "Gasolina", 2400, [], 4],
+      ["ppto-3", "esencial", "Groceries", 7800, ["Super"], 3], ["ppto-4", "esencial", "Gasolina y otros", 5196, ["Misceláneo"], 4],
       ["ppto-5", "esencial", "Seguro médico", 1800, [], 5], ["ppto-6", "esencial", "Servicios del hogar", 2400, [], 6],
-      ["ppto-7", "no_esencial", "Comida afuera", 6000, ["Comida"], 7], ["ppto-8", "no_esencial", "Free spending Omar", 3000, ["Free spending Omar"], 8],
+      ["ppto-7", "no_esencial", "Comida afuera", 11844, ["Comida"], 7], ["ppto-8", "no_esencial", "Free spending Omar", 3000, ["Free spending Omar"], 8],
       ["ppto-9", "no_esencial", "Suscripciones", 1200, ["Gastos fijos"], 9], ["ppto-10", "no_esencial", "Gym", 1500, ["Gastos fijos"], 10],
       ["ppto-11", "ahorro", "Ahorro (HYSA)", 36000, [], 11], ["ppto-12", "ahorro", "Vacaciones", 3600, [], 12],
       ["ppto-13", "no_esencial", "Free spending Shelsy", 3000, ["Free spending Shelsy"], 13]

@@ -15,6 +15,8 @@ const CAT_COLORS = {
   "Free spending Omar": "#3b82f6", "Free spending Shelsy": "#ec4899", "Misceláneo": "#94a3b8",
 };
 const STATUS_COLOR = { ok: "#16a34a", warn: "#d97706", over: "#dc2626" };
+// Lo que queda para el día a día: ni gastos fijos, ni ahorro, ni free spending.
+const SPENDABLE = ["Comida", "Super", "Misceláneo"];
 const GROUP_SLICES = [
   { id: "esencial", label: "Esenciales", color: "#0f4c81" },
   { id: "no_esencial", label: "No esenciales", color: "#b45309" },
@@ -117,7 +119,7 @@ export function BestCardWidget({ recommendations, cards, fmt, catEmoji, bare }) 
 }
 
 // Card whose body folds away when you tap its heading (state kept by the parent).
-function Collapse({ title, summary, open, onToggle, go, children }) {
+function Collapse({ title, summary, headline, open, onToggle, go, children }) {
   return (
     <div className="card" style={{ padding: 14, marginBottom: 16 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -131,6 +133,7 @@ function Collapse({ title, summary, open, onToggle, go, children }) {
         </button>
         {go && <GoLink {...go} />}
       </div>
+      {headline}
       {open && <div style={{ marginTop: 10 }}>{children}</div>}
     </div>
   );
@@ -231,6 +234,37 @@ export default function Dashboard({ onGo, onCategory, renderInbox, expenses, car
   const bisSpent = bisRows.filter(r => r.planned > 0).reduce((sum, r) => sum + r.spent, 0);
   const bisPlanned = bisRows.reduce((sum, r) => sum + r.planned, 0);
 
+  // "Para gastar": las líneas del presupuesto de esas categorías (cada línea una sola vez) menos lo gastado en ellas.
+  const dayPlanned = period ? budget.lines.filter(l => (l.categorias || []).some(c => SPENDABLE.some(cat => sameCategory(c, cat))))
+    .reduce((sum, l) => sum + lineAmount(l.anual, "bisemanal"), 0) : 0;
+  const daySpent = bisRows.filter(r => SPENDABLE.includes(r.cat)).reduce((sum, r) => sum + r.spent, 0);
+  const dayLeft = Math.round((dayPlanned - daySpent) * 100) / 100;
+  // Con dinero para gastar, las categorías que restan van juntas arriba y las demás aparte.
+  const bisGroups = dayPlanned > 0
+    ? [{ label: "PARA GASTAR", rows: bisRows.filter(r => SPENDABLE.includes(r.cat)) },
+       { label: "APARTE · NO RESTAN DE ARRIBA", rows: bisRows.filter(r => !SPENDABLE.includes(r.cat)) }]
+    : [{ label: "", rows: bisRows }];
+
+  const bisRow = r => (
+    <div key={r.cat} role="button" tabIndex={0} aria-label={`Ver los gastos de ${r.cat}`} style={{ cursor: "pointer" }}
+      onClick={() => onCategory(r.cat, period)} onKeyDown={ev => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); onCategory(r.cat, period); } }}>
+      <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 8 }}>
+        <span style={{ fontSize: 13, fontWeight: 600, color: "#0f172a" }}>{catEmoji[r.cat] || "📦"} {r.cat} <span style={{ color: "#94a3b8" }}>›</span></span>
+        <span style={{ fontSize: 12, color: "#475569", fontVariantNumeric: "tabular-nums", textAlign: "right" }}>
+          {r.planned > 0
+            ? <><b style={{ color: STATUS_COLOR[r.status] }}>{fmt(r.spent)}</b> de {fmt(r.planned)} · <b style={{ color: STATUS_COLOR[r.status] }}>{r.pct}%</b></>
+            : <><b>{fmt(r.spent)}</b> · sin presupuesto</>}
+        </span>
+      </div>
+      {r.planned > 0 && (
+        <div role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, r.pct)} aria-label={`${r.cat}: ${r.pct}% del presupuesto`}
+          style={{ height: 8, background: "#f1f5f9", borderRadius: 99, overflow: "hidden", marginTop: 5 }}>
+          <div style={{ width: `${Math.min(100, r.pct)}%`, height: "100%", background: STATUS_COLOR[r.status], borderRadius: 99, transition: "width .25s" }} />
+        </div>
+      )}
+    </div>
+  );
+
   return (
     <div style={{ marginBottom: 20 }}>
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginBottom: 16 }}>
@@ -255,7 +289,17 @@ export default function Dashboard({ onGo, onCategory, renderInbox, expenses, car
       {renderInbox({ collapsed: !open.inbox, onToggle: () => toggle("inbox"), onGo: () => onGo("list", "por-revisar") })}
 
       <Collapse title={`📊 GASTOS ACTUALES · BISEMANA${period ? " " + period.label.toUpperCase() : ""}`}
-        summary={!budgetReady ? "" : !period ? "Falta la fecha de pago" : bisPlanned > 0 ? `${fmt(bisSpent)} de ${fmt(bisPlanned)} · ${Math.round((bisSpent / bisPlanned) * 100)}%` : fmt(bisRows.reduce((sum, r) => sum + r.spent, 0))}
+        summary={!budgetReady || dayPlanned > 0 ? "" : !period ? "Falta la fecha de pago" : bisPlanned > 0 ? `${fmt(bisSpent)} de ${fmt(bisPlanned)} · ${Math.round((bisSpent / bisPlanned) * 100)}%` : fmt(bisRows.reduce((sum, r) => sum + r.spent, 0))}
+        headline={dayPlanned > 0 && (
+          <div style={{ marginTop: 8, fontVariantNumeric: "tabular-nums" }}>
+            <div style={{ display: "flex", alignItems: "baseline", gap: 6, flexWrap: "wrap" }}>
+              <span style={{ fontSize: 13, fontWeight: 600, color: "#475569" }}>{dayLeft < 0 ? "Pasados por" : "Quedan"}</span>
+              <span style={{ fontSize: 26, fontWeight: 800, color: STATUS_COLOR[budgetStatus(daySpent, dayPlanned)] }}>{fmt(Math.abs(dayLeft))}</span>
+              {dayLeft >= 0 && <span style={{ fontSize: 13, fontWeight: 600, color: "#475569" }}>para gastar</span>}
+            </div>
+            <div style={{ fontSize: 12, color: "#64748b" }}>Usado <b style={{ color: "#334155" }}>{fmt(daySpent)}</b> de {fmt(dayPlanned)}</div>
+          </div>
+        )}
         open={open.bis} onToggle={() => toggle("bis")} go={{ label: "Presupuesto", onClick: () => onGo("budget") }}>
         {budget === null && <div style={{ fontSize: 12, color: "#94a3b8" }}>Cargando…</div>}
         {budget === "none" && <div style={{ fontSize: 12, color: "#94a3b8" }}>No se pudo cargar el presupuesto.</div>}
@@ -266,23 +310,10 @@ export default function Dashboard({ onGo, onCategory, renderInbox, expenses, car
         )}
         {period && (
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            {bisRows.map(r => (
-              <div key={r.cat} role="button" tabIndex={0} aria-label={`Ver los gastos de ${r.cat}`} style={{ cursor: "pointer" }}
-                onClick={() => onCategory(r.cat, period)} onKeyDown={ev => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); onCategory(r.cat, period); } }}>
-                <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 8 }}>
-                  <span style={{ fontSize: 13, fontWeight: 600, color: "#0f172a" }}>{catEmoji[r.cat] || "📦"} {r.cat} <span style={{ color: "#94a3b8" }}>›</span></span>
-                  <span style={{ fontSize: 12, color: "#475569", fontVariantNumeric: "tabular-nums", textAlign: "right" }}>
-                    {r.planned > 0
-                      ? <><b style={{ color: STATUS_COLOR[r.status] }}>{fmt(r.spent)}</b> de {fmt(r.planned)} · <b style={{ color: STATUS_COLOR[r.status] }}>{r.pct}%</b></>
-                      : <><b>{fmt(r.spent)}</b> · sin presupuesto</>}
-                  </span>
-                </div>
-                {r.planned > 0 && (
-                  <div role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, r.pct)} aria-label={`${r.cat}: ${r.pct}% del presupuesto`}
-                    style={{ height: 8, background: "#f1f5f9", borderRadius: 99, overflow: "hidden", marginTop: 5 }}>
-                    <div style={{ width: `${Math.min(100, r.pct)}%`, height: "100%", background: STATUS_COLOR[r.status], borderRadius: 99, transition: "width .25s" }} />
-                  </div>
-                )}
+            {bisGroups.map(g => (
+              <div key={g.label} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                {g.label && <div style={{ fontSize: 10, letterSpacing: 1, fontWeight: 700, color: "#94a3b8" }}>{g.label}</div>}
+                {g.rows.map(bisRow)}
               </div>
             ))}
             <div style={{ fontSize: 10.5, color: "#94a3b8" }}>Toca una categoría para ver sus gastos. El presupuesto de cada una es la suma de las líneas que le asignas en Presupuesto.</div>
